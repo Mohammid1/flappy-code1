@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1020" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <title>Flappy.Code</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #0a1020;
+      font-family: Tahoma, Arial, sans-serif;
+      color: #eaf6ff;
+    }
+    .wrap { width: min(96vw, 460px); }
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      border: 2px solid #2bd9ff;
+      border-radius: 10px;
+      box-shadow: 0 10px 40px rgba(0,0,0,.45);
+      background: #08101f;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .hint {
+      margin-top: 10px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: #b8d7ff;
+      text-align: center;
+    }
+    .hint b { color: #7df9ff; }
+    .btns {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      margin-top: 10px;
+    }
+    .btns button {
+      flex: 1;
+      padding: 14px 12px;
+      font-size: 16px;
+      font-weight: bold;
+      color: #eaf6ff;
+      background: #13243a;
+      border: 2px solid #2bd9ff;
+      border-radius: 12px;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+    .btns button:active { background: #1d3b5c; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game" width="440" height="680"></canvas>
+    <div class="btns">
+      <button id="btnShield" type="button">🛡️ درع</button>
+      <button id="btnPause" type="button">⏸️ إيقاف</button>
+      <button id="btnDiff" type="button">🔁 متوسط</button>
+    </div>
+    <div class="hint">
+      <b>الهاتف:</b> إصبعك يتحكم — اسحبه للأعلى/الأسفل لتحريك الطائر بسلاسة، ولمسة سريعة = قفز.
+      <br><b>الكمبيوتر:</b> Space = قفز، تحريك الماوس = تحكم مباشر. <b>S</b> = درع، <b>P</b> = إيقاف.
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const GROUND_H = 96;
+  const BIRD_X = 110;
+  const BASE_R = 16;
+  // Win screen button rectangles
+  const WIN_BTN_REPLAY = {x:70, y:340, w:W-140, h:46};
+  const WIN_BTN_ENDLESS = {x:70, y:400, w:W-140, h:46};
+
+  const DIFFS = {
+    Easy:   { pipeSpeed: 2.4, gap: 200, spawn: 1750, label: 'سهل' },
+    Normal: { pipeSpeed: 3.0, gap: 170, spawn: 1500, label: 'متوسط' },
+    Hard:   { pipeSpeed: 3.7, gap: 145, spawn: 1300, label: 'صعب' },
+  };
+
+  let diffName = 'Normal';
+  let highScore = Number(localStorage.getItem('flappy_code_highscore') || 0);
+
+  // Bird is drawn as a small 2D yellow bird (no image needed)
+
+  const state = {
+    started: false,
+    paused: false,
+    gameOver: false,
+    score: 0,
+    level: 1,
+    t: 0,
+    lastTs: 0,
+    spawnTimer: 0,
+    birdY: H / 2,
+    birdV: 0,
+    birdR: BASE_R,
+    pipes: [],
+    obstacles: [],
+    lasers: [],
+    pickups: [],
+    codeBits: [],
+    pointerY: null,
+    pointerActive: false,
+    touching: false,
+    pointerKind: 'mouse',
+    shieldUntil: 0,
+    shieldCdUntil: 0,
+    mirrorUntil: 0,
+    mirrorTriggered: false,
+    blackoutUntil: 0,
+    blackoutCdUntil: 0,
+    slowUntil: 0,
+    fastUntil: 0,
+    growUntil: 0,
+    shrinkUntil: 0,
+    flash: '',
+    flashUntil: 0,
+    eraIndex: 0,
+    eraChangeAt: 0,
+    nextObstacleAt: 0,
+    nextLaserAt: 0,
+    // final boss / ending
+    finalBoss: false,
+    finalBossTriggered: false,
+    finalBossUntil: 0,
+    bossHP: 30,
+    bossMaxHP: 30,
+    bossInvulUntil: 0,
+    playerShots: [],
+    lastPlayerShotAt: 0,
+    coreShots: [],
+    nextShotAt: 0,
+    won: false,
+    endless: false,
+    gameOverRealAt: 0,
+    countdownUntil: 0,
+  };
+
+  function now() { return performance.now() / 1000; }
+  function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+  function rand(a,b){ return Math.random()*(b-a)+a; }
+  function choice(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+  function reset(started=false){
+    state.started = started;
+    state.paused = false;
+    state.gameOver = false;
+    state.score = 0;
+    state.level = 1;
+    state.t = 0;
+    state.spawnTimer = 0;
+    state.birdY = H/2;
+    state.birdV = 0;
+    state.birdR = BASE_R;
+    state.pipes = [];
+    state.obstacles = [];
+    state.lasers = [];
+    state.pickups = [];
+    state.shieldUntil = 0; state.shieldCdUntil = 0;
+    state.mirrorUntil = 0; state.mirrorTriggered = false;
+    state.blackoutUntil = 0; state.blackoutCdUntil = 0;
+    state.slowUntil = 0; state.fastUntil = 0;
+    state.growUntil = 0; state.shrinkUntil = 0;
+    state.flash=''; state.flashUntil=0;
+    state.eraIndex=0; state.eraChangeAt=0; state.nextObstacleAt=0; state.nextLaserAt=0;
+    state.finalBoss=false; state.finalBossTriggered=false; state.finalBossUntil=0;
+    state.bossHP=30; state.bossMaxHP=30; state.bossInvulUntil=0;
+    state.playerShots=[]; state.lastPlayerShotAt=0;
+    state.coreShots=[]; state.nextShotAt=0;
+    state.won=false; state.endless=false; state.gameOverRealAt=0; state.countdownUntil=0;
+    state.codeBits = Array.from({length:18}, () => newCodeBit());
+    state.pipes.push(makePipe(WIDTH_START()));
+  }
+  function WIDTH_START(){ return W + 160; }
+
+  function newCodeBit(){
+    const symbols = ["{ }","</>","01","if()","while","!=","=>","def","++","var","&&","0xA","for()"];
+    return {x:rand(0,W), y:rand(20,H-GROUND_H-40), s:rand(0.2,0.8), text:choice(symbols), size:choice([10,11,12,13])};
+  }
+
+  function diff(){ return DIFFS[diffName]; }
+  function levelForScore(s){
+    if (state.finalBossTriggered || state.finalBoss) return 3;
+    if (s >= 150) return 3;
+    if (s >= 90) return 3;
+    if (s >= 40) return 2;
+    return 1;
+  }
+  function eraName(){ return ["PREHISTORIC","CYBER CITY","SPACE"][state.eraIndex % 3]; }
+
+  function showFlash(msg, sec=1.4){ state.flash = msg; state.flashUntil = state.t + sec; }
+
+  function makePipe(x){
+    let gap = diff().gap;
+    if (state.level===1) gap = Math.max(120, gap - Math.min(28, state.score*1.2));
+    const margin = 115;
+    const minY = margin + gap/2;
+    const maxY = H - GROUND_H - margin - gap/2;
+    const gapY = rand(minY, maxY);
+    let kind='normal', moving=false, breathe=false;
+    if (state.score>=15 && Math.random()<0.45) moving=true;
+    if (state.score>=15 && Math.random()<0.25) breathe=true;
+    if (state.score>=5 && Math.random()<0.22) { kind='glitch'; moving=false; breathe=false; }
+    const p = {x, gapY, baseGapY:gapY, gap, baseGap:gap, passed:false, kind, moving, breathe, phase:rand(0,Math.PI*2), glitchClaimed:false};
+    if (kind==='normal' && Math.random()<0.35) {
+      state.pickups.push({x:x+37, y:gapY, type:choice(['slow','fast','shrink','grow','shield']), taken:false, phase:rand(0,Math.PI*2)});
+    }
+    return p;
+  }
+
+  function shootPlayerBullet(){
+    if (!state.finalBoss || state.won || state.gameOver) return;
+    const n = state.t;
+    if (n - state.lastPlayerShotAt < 0.18) return; // fire rate
+    state.lastPlayerShotAt = n;
+    state.playerShots.push({x: BIRD_X + 18, y: state.birdY, vx: 7.5, r: 5});
+  }
+
+  function startOrFlap(){
+    if (state.won) return;
+    if (!state.started) {
+      reset(true);
+      state.countdownUntil = state.t + 2.0; // 2..1..GO
+      state.birdV = 0;
+      return;
+    }
+    if (state.gameOver) {
+      // short delay so a lingering touch doesn't instantly restart
+      if (performance.now() - state.gameOverRealAt < 450) return;
+      reset(true);
+      state.countdownUntil = state.t + 2.0;
+      state.birdV = 0;
+      return;
+    }
+    if (state.paused) { state.paused=false; return; }
+    if (state.t < state.countdownUntil) return; // wait for countdown
+    // during boss fight, tap also shoots
+    if (state.finalBoss) shootPlayerBullet();
+    // flap fallback
+    state.birdV = -7.8;
+  }
+
+  function enterEndless(){
+    state.won = false;
+    state.endless = true;
+    state.finalBoss = false;
+    state.coreShots = [];
+    state.obstacles = [];
+    state.pickups = [];
+    state.nextObstacleAt = state.t + 0.8;
+    state.eraChangeAt = state.t + 6;
+    showFlash('ENDLESS MODE!', 1.5);
+  }
+
+  function togglePause(){
+    if (!state.started || state.gameOver || state.won) return;
+    state.paused = !state.paused;
+  }
+
+  function cycleDifficulty(){
+    const keys = Object.keys(DIFFS);
+    diffName = keys[(keys.indexOf(diffName)+1)%keys.length];
+    showFlash('Difficulty: '+diffName, 1);
+  }
+
+  function activateShield(){
+    if (!state.started || state.paused || state.gameOver || state.won) return;
+    const n = state.t;
+    if (n < state.shieldCdUntil || n < state.shieldUntil) return;
+    state.shieldUntil = n + 1.0;
+    state.shieldCdUntil = n + 4.0;
+    showFlash('SONIC SHIELD!', 0.8);
+  }
+
+  // Input
+  window.addEventListener('keydown', (e) => {
+    if (state.won) {
+      if (e.code === 'Space' || e.code === 'Enter' || e.key === 'r' || e.key === 'R') { e.preventDefault(); reset(true); state.birdV = -7.8; }
+      if (e.key === 'e' || e.key === 'E') enterEndless();
+      return;
+    }
+    if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); startOrFlap(); }
+    if (e.key === 'p' || e.key === 'P') togglePause();
+    if (e.key === 's' || e.key === 'S') activateShield();
+    if (e.key === 'd' || e.key === 'D') cycleDifficulty();
+  });
+
+  // Input: touch drag (smooth on phones) + mouse hover + quick tap = flap
+  let lastClientY = 0, tapStartT = 0, tapMoved = 0, skipReleaseFlap = false;
+
+  function canvasPoint(e){
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (W / rect.width),
+      y: (e.clientY - rect.top) * (H / rect.height),
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    state.pointerKind = e.pointerType || 'mouse';
+
+    // win screen: tap buttons only
+    if (state.won) {
+      const p = canvasPoint(e);
+      const inB = (b) => p.x>=b.x && p.x<=b.x+b.w && p.y>=b.y && p.y<=b.y+b.h;
+      if (inB(WIN_BTN_REPLAY)) { reset(true); state.birdV = -7.8; }
+      else if (inB(WIN_BTN_ENDLESS)) enterEndless();
+      return;
+    }
+
+    const wasInactive = (!state.started || state.gameOver || state.paused);
+    if (wasInactive) startOrFlap();
+    // Mobile tap: jump immediately (easy jump) + shoot in boss
+    if (!wasInactive && state.pointerKind !== 'mouse' && state.started && !state.paused && !state.gameOver && !state.won && state.t >= state.countdownUntil) {
+      state.birdV = -7.8;
+      if (state.finalBoss) shootPlayerBullet();
+      skipReleaseFlap = true; // already jumped
+    } else {
+      // Mouse click during boss: shoot immediately (even if mouse moved)
+      if (!wasInactive && state.pointerKind === 'mouse' && state.finalBoss && state.started && !state.paused && !state.gameOver && !state.won && state.t >= state.countdownUntil) {
+        shootPlayerBullet();
+        skipReleaseFlap = true;
+      } else {
+        skipReleaseFlap = wasInactive; // don't flap again on release of the starting tap
+      }
+    }
+    state.touching = true;
+    lastClientY = e.clientY;
+    tapStartT = performance.now();
+    tapMoved = 0;
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    if (state.touching && state.pointerKind !== 'mouse') {
+      // Relative drag: only after intentional movement (prevents accidental jump cancel)
+      const dy = (e.clientY - lastClientY) * (H / rect.height);
+      lastClientY = e.clientY;
+      tapMoved += Math.abs(dy);
+      if (tapMoved > 12) {
+        let ny = state.birdY + dy;
+        if (state.t < state.mirrorUntil) ny = state.birdY - dy; // mirror mode inverts
+        state.birdY = clamp(ny, state.birdR + 12, H - GROUND_H - state.birdR - 12);
+        state.birdV = 0;
+      }
+    } else if (state.pointerKind === 'mouse') {
+      state.pointerY = (e.clientY - rect.top) * (H / rect.height);
+      state.pointerActive = true;
+    }
+  });
+
+  function endPointer() {
+    if (!state.touching) return;
+    state.touching = false;
+    const quick = (performance.now() - tapStartT) < 320 && tapMoved < 20;
+    if (quick && !skipReleaseFlap && !state.won) startOrFlap(); // quick tap = flap
+    skipReleaseFlap = false;
+    if (state.pointerKind === 'mouse') state.pointerActive = false;
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('pointerleave', (e) => {
+    if ((e.pointerType || 'mouse') === 'mouse') { state.pointerActive = false; state.touching = false; }
+  });
+  canvas.addEventListener('dblclick', (e) => { e.preventDefault(); activateShield(); });
+
+  // Big touch-friendly buttons
+  document.getElementById('btnShield').addEventListener('pointerdown', (e) => { e.preventDefault(); activateShield(); });
+  document.getElementById('btnPause').addEventListener('pointerdown', (e) => { e.preventDefault(); togglePause(); });
+  document.getElementById('btnDiff').addEventListener('pointerdown', (e) => { e.preventDefault(); cycleDifficulty(); });
+
+  function currentSpeed(){
+    let speed = diff().pipeSpeed;
+    // gradual ramp across the whole game up to 150
+    const progress = clamp(state.score / 150, 0, 1);
+    speed += progress * 2.2;
+    if (state.level===1) speed += Math.min(0.6, state.score*0.015);
+    if (state.t < state.fastUntil) speed *= 1.7;
+    else if (state.t < state.slowUntil) speed *= 0.55;
+    return speed;
+  }
+
+  function activeRadius(){
+    if (state.t < state.growUntil) return BASE_R + 8;
+    if (state.t < state.shrinkUntil) return Math.max(9, BASE_R - 5);
+    return BASE_R;
+  }
+
+  function applyPickup(type){
+    const n=state.t;
+    if (type==='slow'){ state.slowUntil=n+5; state.fastUntil=0; showFlash('SLOW MOTION'); }
+    else if (type==='fast'){ state.fastUntil=n+5; state.slowUntil=0; showFlash('FAST MODE'); }
+    else if (type==='shrink'){ state.shrinkUntil=n+6; state.growUntil=0; showFlash('MINI MODE'); }
+    else if (type==='grow'){ state.growUntil=n+5; state.shrinkUntil=0; showFlash('MEGA MODE'); }
+    else if (type==='shield'){
+      state.shieldCdUntil = 0; // pickup always activates, even during cooldown
+      activateShield();
+      if (state.t < state.shieldUntil) showFlash('SHIELD READY',0.8);
+      else showFlash('SHIELD FAILED',0.8);
+    }
+  }
+
+  function awardPass(){
+    state.score += 1;
+    if (state.score > highScore) { highScore = state.score; localStorage.setItem('flappy_code_highscore', String(highScore)); }
+  }
+
+  function triggerGameOver(){
+    if (state.gameOver || state.won) return;
+    state.gameOver = true;
+    state.gameOverRealAt = performance.now();
+    state.flash = ''; state.flashUntil = 0;
+    if (state.score > highScore) { highScore = state.score; localStorage.setItem('flappy_code_highscore', String(highScore)); }
+  }
+
+  function enterLevel(lvl){
+    state.level = lvl;
+    if (lvl===2){
+      state.pipes=[]; state.pickups=[]; state.obstacles=[]; state.lasers=[]; state.nextLaserAt = state.t+0.8;
+      showFlash('LEVEL 2: DRONE ZONE!', 2);
+    } else if (lvl===3){
+      state.pipes=[]; state.pickups=[]; state.lasers=[]; state.obstacles=[];
+      state.eraIndex=0; state.eraChangeAt=state.t+6; state.nextObstacleAt=state.t+1;
+      showFlash('LEVEL 3: TIME ERAS!', 2);
+    }
+  }
+
+  function update(dt){
+    if (!state.started || state.paused || state.gameOver || state.won) return;
+    state.t += dt;
+    const n = state.t;
+    const step = dt * 60; // frame-rate normalization (60fps baseline)
+
+    // countdown before flight
+    if (n < state.countdownUntil) {
+      // gentle hover during countdown
+      state.birdY = H/2 + Math.sin(n*4)*6;
+      state.birdV = 0;
+      return;
+    }
+
+    const newLevel = levelForScore(state.score);
+    if (newLevel !== state.level) enterLevel(newLevel);
+
+    // surprises (all timers use state.t, so pause freezes them)
+    if (state.score >= 10 && !state.mirrorTriggered){ state.mirrorTriggered=true; state.mirrorUntil=n+5; showFlash('MIRROR MODE! الحركة انعكست',2); }
+    if (state.level===1 && state.score>=8 && n>=state.blackoutUntil && n>=state.blackoutCdUntil && Math.random()<0.0008){
+      state.blackoutUntil=n+4.5;
+      state.blackoutCdUntil=n+4.5+15; // 15s cooldown after it ends
+      showFlash('RADAR BLACKOUT!',1.8);
+    }
+    // final boss at score 150
+    if (!state.endless && !state.finalBoss && !state.finalBossTriggered && state.score>=150){
+      state.level = 3;
+      startFinalBoss();
+    }
+
+    state.birdR = activeRadius();
+
+    // control: touch uses direct drag (smooth), mouse uses hover position
+    if (state.touching && state.pointerKind !== 'mouse' && tapMoved > 12) {
+      // active drag: bird follows finger (position already updated in pointermove)
+      state.birdV = 0;
+    } else if (state.pointerActive && state.pointerY != null && !(state.touching && state.pointerKind !== 'mouse')) {
+      let target = clamp(state.pointerY, state.birdR+12, H-GROUND_H-state.birdR-12);
+      if (n < state.mirrorUntil) {
+        // invert around center
+        const top = state.birdR+12, bottom = H-GROUND_H-state.birdR-12;
+        const ratio = (target-top)/(bottom-top);
+        target = top + (1-ratio)*(bottom-top);
+      }
+      const alpha = 1 - Math.pow(0.8, step); // 0.2/frame @60fps, frame-rate independent
+      state.birdY += (target - state.birdY) * alpha;
+      state.birdV = 0;
+    } else {
+      // tap jump / gravity mode (also applies when touch is just a quick tap)
+      state.birdV += 0.45 * step;
+      state.birdV = Math.min(state.birdV, 9); // cap fall speed for smoother feel
+      state.birdY += state.birdV * step;
+    }
+
+    // code bits
+    for (const bit of state.codeBits){
+      bit.x -= bit.s * step;
+      if (bit.x < -50){ bit.x = W+rand(10,80); bit.y=rand(20,H-GROUND_H-40); }
+    }
+
+    if (state.level===1) updateLevel1(step);
+    else if (state.level===2) updateLevel2();
+    else updateLevel3(step);
+
+    // bounds
+    if (state.birdY - state.birdR <= 0) { state.birdY = state.birdR; triggerGameOver(); }
+    if (state.birdY + state.birdR >= H-GROUND_H) { state.birdY = H-GROUND_H-state.birdR; triggerGameOver(); }
+  }
+
+  function updateLevel1(step){
+    const speed = currentSpeed();
+    state.spawnTimer -= step*(1000/60);
+    const spawnMs = state.t < state.fastUntil ? diff().spawn*0.7 : (state.t<state.slowUntil? diff().spawn*1.35 : diff().spawn);
+    if (state.spawnTimer <= 0){
+      if (!state.pipes.length || state.pipes[state.pipes.length-1].x < W-240) state.pipes.push(makePipe(W+30));
+      state.spawnTimer = spawnMs;
+    }
+
+    for (const p of state.pipes){
+      p.x -= speed * step;
+      if (p.moving) p.gapY = p.baseGapY + Math.sin(state.t*2.0 + p.phase) * 38;
+      if (p.breathe) p.gap = p.baseGap + Math.sin(state.t*2.4 + p.phase) * 18;
+    }
+    for (const pk of state.pickups){ pk.x -= speed * step; pk.y += Math.sin(state.t*3 + pk.phase)*0.5*step; }
+
+    for (const p of state.pipes){
+      const right = p.x + 74;
+      if (!p.passed && right < BIRD_X - state.birdR){
+        p.passed = true;
+        // no bonus points for glitch pipe; just pass
+        awardPass();
+      }
+    }
+
+    // pickup collision
+    for (const pk of state.pickups){
+      if (pk.taken) continue;
+      const dx=BIRD_X-pk.x, dy=state.birdY-pk.y;
+      if (Math.sqrt(dx*dx+dy*dy) < state.birdR + 16){ pk.taken=true; applyPickup(pk.type); }
+    }
+
+    // pipe collision
+    const bl = BIRD_X - state.birdR*0.85, br = BIRD_X + state.birdR*0.85;
+    const bt = state.birdY - state.birdR*0.85, bb = state.birdY + state.birdR*0.85;
+    for (const p of state.pipes){
+      const px1=p.x, px2=p.x+74;
+      const gapTop = p.gapY - p.gap/2;
+      const gapBottom = p.gapY + p.gap/2;
+      const overlap = br>px1 && bl<px2;
+      if (!overlap) continue;
+      if (p.kind==='glitch') {
+        // touching the body of a glitch pipe gives +3 once (and blocks the extra pass point)
+        if (bt < gapTop || bb > gapBottom){
+          if (!p.glitchClaimed){
+            p.glitchClaimed = true;
+            p.passed = true; // prevent extra +1 on pass
+            state.score += 3;
+            showFlash('GLITCH +3!', 1);
+            if (state.score > highScore) { highScore = state.score; localStorage.setItem('flappy_code_highscore', String(highScore)); }
+          }
+          // glitch body is passable (no game over)
+        }
+        continue; // passing through the gap gives normal +1 via awardPass()
+      }
+      if (bt < gapTop || bb > gapBottom){
+        if (state.t < state.shieldUntil){ p.x = -9999; showFlash('PIPE SMASH!',0.6); continue; }
+        triggerGameOver(); return;
+      }
+    }
+
+    state.pipes = state.pipes.filter(p=>p.x>-120);
+    state.pickups = state.pickups.filter(p=>!p.taken && p.x>-60);
+  }
+
+  function updateLevel2(){
+    const n = state.t;
+    if (n >= state.nextLaserAt){
+      // Lasers can appear anywhere (top/middle/bottom) so hiding in corners is not safe
+      const roll = Math.random();
+      let y;
+      if (roll < 0.2) y = rand(30, 90); // near top
+      else if (roll < 0.4) y = rand(H-GROUND_H-90, H-GROUND_H-30); // near bottom
+      else y = rand(40, H-GROUND_H-40); // anywhere
+      state.lasers.push({y, born:n, duration:1.2, scored:false});
+      const gap = Math.max(0.18, 0.75 - (state.score-40)*0.012);
+      state.nextLaserAt = n + rand(gap, gap+0.25);
+      // occasionally add a second laser to force movement
+      if (Math.random() < 0.25 && state.score > 30) {
+        const y2 = clamp(y + (Math.random()<0.5?-1:1)*rand(90,160), 35, H-GROUND_H-35);
+        state.lasers.push({y:y2, born:n+0.12, duration:1.1, scored:false});
+      }
+    }
+    for (const l of state.lasers){
+      const age = n - l.born;
+      if (!l.scored && age > 0.95){ l.scored=true; awardPass(); }
+    }
+    state.lasers = state.lasers.filter(l => n-l.born < l.duration);
+    const bt = state.birdY - state.birdR*0.85, bb = state.birdY + state.birdR*0.85;
+    for (const l of state.lasers){
+      const age = n - l.born;
+      if (age > 0.45){
+        if (bb > l.y-7 && bt < l.y+7){
+          if (n < state.shieldUntil) continue;
+          triggerGameOver(); return;
+        }
+      }
+    }
+  }
+
+  // ---------- Level 3: era-based mechanics (very different from level 1) ----------
+  function spawnEraObstacle(){
+    const era = eraName();
+    if (era === 'PREHISTORIC') {
+      // Meteor storm: rocks fall from the sky (vertical danger)
+      if (Math.random() < 0.6) {
+        state.obstacles.push({kind:'meteor', x: rand(40, W+80), y: -30, w: 26, h: 26, vx: -rand(0.3,1.0), vy: rand(2.0,3.4), scored:false, passed:false});
+      } else {
+        // Geyser erupting from the ground
+        const h = rand(90,180);
+        state.obstacles.push({kind:'geyser', x: W+40, y: H-GROUND_H-h, w: rand(34,50), h, scored:false, passed:false});
+      }
+    } else if (era === 'CYBER CITY') {
+      // Data block: weaves up and down
+      const baseY = rand(90, H-GROUND_H-140);
+      state.obstacles.push({kind:'data', x: W+40, y: baseY, baseY, w: rand(50,95), h: rand(26,44), amp: rand(20,55), freq: rand(1.5,3), phase: rand(0,Math.PI*2), scored:false, passed:false});
+    } else {
+      // Asteroid: drifts left with mild homing toward the bird
+      const r = rand(16,30);
+      state.obstacles.push({kind:'asteroid', x: W+40, y: rand(70, H-GROUND_H-70), r, w: r*2, h: r*2, vx: -rand(1.6,2.6), homing: rand(0.2,0.6), scored:false, passed:false});
+    }
+    // occasional shield pickup so the player can practice for the final boss
+    if (Math.random() < 0.15) {
+      state.pickups.push({x:W+30, y: rand(120, H-GROUND_H-120), type:'shield', taken:false, phase:rand(0,Math.PI*2)});
+    }
+  }
+
+  function moveAndCollidePickups(speed, step){
+    for (const pk of state.pickups){ pk.x -= speed*step; pk.y += Math.sin(state.t*3 + pk.phase)*0.5*step; }
+    for (const pk of state.pickups){
+      if (pk.taken) continue;
+      const dx=BIRD_X-pk.x, dy=state.birdY-pk.y;
+      if (Math.sqrt(dx*dx+dy*dy) < state.birdR + 16){ pk.taken=true; applyPickup(pk.type); }
+    }
+    state.pickups = state.pickups.filter(p=>!p.taken && p.x>-60);
+  }
+
+  function updateLevel3(step){
+    const n = state.t;
+    if (state.finalBoss){ updateFinalBoss(step); return; }
+
+    // era cycle
+    if (n >= state.eraChangeAt){ state.eraIndex=(state.eraIndex+1)%3; state.eraChangeAt=n+7; showFlash('ERA SHIFT: '+eraName(),1.4); }
+    if (n >= state.nextObstacleAt){
+      spawnEraObstacle();
+      if (Math.random()<0.4) spawnEraObstacle();
+      const base = Math.max(0.7, 1.4 - (state.score-50)*0.01);
+      state.nextObstacleAt = n + rand(base, base+0.5);
+    }
+
+    let speed = diff().pipeSpeed + 1.0 + Math.min(state.endless?5.0:3.2, (state.score-90)*0.04);
+    if (n < state.fastUntil) speed *= 1.5; else if (n < state.slowUntil) speed *= 0.6;
+
+    // move obstacles by kind
+    for (const o of state.obstacles){
+      if (o.kind === 'meteor'){
+        o.x += o.vx*step; o.y += o.vy*step;
+      } else {
+        o.x -= speed*step;
+        if (o.kind === 'data') o.y = o.baseY + Math.sin(n*o.freq + o.phase)*o.amp;
+        else if (o.kind === 'asteroid'){
+          o.y += (state.birdY - o.y) * o.homing * 0.02 * step;
+          o.y = clamp(o.y, 40, H-GROUND_H-40);
+        }
+      }
+    }
+
+    // scoring & cleanup
+    state.obstacles = state.obstacles.filter(o=>{
+      if (o.kind === 'meteor'){
+        if (o.y > H-GROUND_H-8){ if(!o.scored){ o.scored=true; awardPass(); } return false; }
+        return o.x > -80;
+      }
+      if (!o.passed && o.x + o.w < BIRD_X - state.birdR){ o.passed=true; awardPass(); }
+      return o.x + o.w > -60;
+    });
+
+    moveAndCollidePickups(speed, step);
+
+    // collisions
+    const bl=BIRD_X-state.birdR*0.85, br=BIRD_X+state.birdR*0.85, bt=state.birdY-state.birdR*0.85, bb=state.birdY+state.birdR*0.85;
+    for (const o of state.obstacles){
+      let hit;
+      if (o.kind === 'asteroid'){
+        const dx=BIRD_X-o.x, dy=state.birdY-o.y;
+        hit = Math.sqrt(dx*dx+dy*dy) < o.r + state.birdR*0.85;
+      } else {
+        hit = br>o.x && bl<o.x+o.w && bb>o.y && bt<o.y+o.h;
+      }
+      if (hit){
+        if (n < state.shieldUntil){ o.x=-9999; o.y=-9999; showFlash('OBSTACLE SMASH!',0.6); continue; }
+        triggerGameOver(); return;
+      }
+    }
+  }
+
+  // ---------- Final boss: SPIDER ----------
+  function finalCorePos(){
+    return { x: W-105 + Math.sin(state.t*1.1)*18, y: (H-GROUND_H)/2 + Math.sin(state.t*1.7)*140 };
+  }
+
+  function startFinalBoss(){
+    state.finalBoss = true;
+    state.finalBossTriggered = true;
+    state.finalBossUntil = 0;
+    state.bossHP = 30;
+    state.bossMaxHP = 30;
+    state.bossInvulUntil = 0;
+    state.playerShots = [];
+    state.lastPlayerShotAt = 0;
+    state.coreShots = []; // enemy projectiles
+    state.nextShotAt = state.t + 0.6;
+    state.obstacles = [];
+    state.pickups = [];
+    showFlash('BOSS: SPIDER KING!', 2);
+  }
+
+  function winGame(){
+    if (state.won) return;
+    state.won = true;
+    state.finalBoss = false;
+    state.coreShots = [];
+    state.playerShots = [];
+    state.flash = ''; state.flashUntil = 0;
+    if (state.score > highScore){ highScore = state.score; localStorage.setItem('flappy_code_highscore', String(highScore)); }
+  }
+
+  function spawnSpiderAttack(){
+    const boss = finalCorePos();
+    const dx = BIRD_X - boss.x;
+    const dy = state.birdY - boss.y;
+    const len = Math.max(1, Math.hypot(dx,dy));
+    const ux = dx/len, uy = dy/len;
+    const type = choice(['laser','ball','arrow','web']);
+    if (type === 'laser') {
+      state.coreShots.push({type:'laser', x:boss.x, y:boss.y, vx:ux*7.5, vy:uy*7.5, r:5, life:2.5});
+    } else if (type === 'ball') {
+      for (let i=-1;i<=1;i++){
+        const a = Math.atan2(uy,ux) + i*0.22;
+        state.coreShots.push({type:'ball', x:boss.x, y:boss.y, vx:Math.cos(a)*4.2, vy:Math.sin(a)*4.2, r:9, life:4});
+      }
+    } else if (type === 'arrow') {
+      state.coreShots.push({type:'arrow', x:boss.x, y:boss.y, vx:ux*8.5, vy:uy*8.5, r:6, life:2.5, ang:Math.atan2(uy,ux)});
+    } else {
+      // web: slow but sticky/tricky
+      state.coreShots.push({type:'web', x:boss.x, y:boss.y, vx:ux*3.0, vy:uy*3.0, r:16, life:5});
+    }
+  }
+
+  function updateFinalBoss(step){
+    const n = state.t;
+    const boss = finalCorePos();
+
+    // boss attacks (hard / lvl100 feel)
+    if (n >= state.nextShotAt){
+      spawnSpiderAttack();
+      // extra attack chance to make it very hard
+      if (Math.random() < 0.45) spawnSpiderAttack();
+      state.nextShotAt = n + rand(0.35, 0.75);
+    }
+
+    // move enemy shots
+    state.coreShots = state.coreShots.filter(s=>{
+      s.x += s.vx*step; s.y += s.vy*step; s.life -= dtStepToSec(step);
+      // webs drift a bit
+      if (s.type==='web'){ s.vy += Math.sin(n*3 + s.x*0.01)*0.02*step; }
+      return s.life > 0 && s.x > -80 && s.x < W+80 && s.y > -80 && s.y < H+80;
+    });
+
+    // move player shots
+    state.playerShots = state.playerShots.filter(s=>{
+      s.x += s.vx*step;
+      return s.x < W+60;
+    });
+
+    // player shots hit boss
+    for (const s of state.playerShots){
+      const dx=s.x-boss.x, dy=s.y-boss.y;
+      if (Math.sqrt(dx*dx+dy*dy) < 34 && n >= state.bossInvulUntil){
+        s.x = 9999;
+        state.bossHP -= 1;
+        state.bossInvulUntil = n + 0.05;
+        showFlash(`HIT! HP ${state.bossHP}/${state.bossMaxHP}`, 0.4);
+        if (state.bossHP <= 0){ winGame(); return; }
+      }
+    }
+    state.playerShots = state.playerShots.filter(s=>s.x < W+80);
+
+    // enemy shot hits player
+    for (const s of state.coreShots){
+      const dx=BIRD_X-s.x, dy=state.birdY-s.y;
+      const rr = (s.r || 8) + state.birdR*0.8;
+      if (Math.sqrt(dx*dx+dy*dy) < rr){
+        if (n < state.shieldUntil){ s.x=-9999; s.life=0; showFlash('BLOCKED!',0.4); continue; }
+        triggerGameOver(); return;
+      }
+    }
+    state.coreShots = state.coreShots.filter(s=>s.life>0 && s.x>-100);
+
+    // contact with boss body
+    const dx=BIRD_X-boss.x, dy=state.birdY-boss.y;
+    if (Math.sqrt(dx*dx+dy*dy) < 38 + state.birdR*0.6){
+      if (n < state.shieldUntil){ state.bossHP -= 1; state.shieldUntil = 0; state.bossInvulUntil=n+0.2; showFlash(`BODY HIT! HP ${state.bossHP}/${state.bossMaxHP}`,0.5); if(state.bossHP<=0){winGame();return;} }
+      else { triggerGameOver(); return; }
+    }
+  }
+
+  function dtStepToSec(step){ return step/60; }
+
+  // Drawing helpers
+  function lerp(a,b,t){ return a+(b-a)*t; }
+  function lerpColor(c1,c2,t){
+    t=clamp(t,0,1);
+    const p = (c)=>[parseInt(c.slice(1,3),16),parseInt(c.slice(3,5),16),parseInt(c.slice(5,7),16)];
+    const [r1,g1,b1]=p(c1), [r2,g2,b2]=p(c2);
+    const r=Math.round(lerp(r1,r2,t)), g=Math.round(lerp(g1,g2,t)), b=Math.round(lerp(b1,b2,t));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function drawBackground(){
+    const night = ((Math.floor(state.score/8)%2)===0);
+    let top = night ? '#070B1A' : '#2B7BBB';
+    let bottom = night ? '#162A52' : '#A9D8FF';
+    if (state.level===3){
+      const era=eraName();
+      if (era==='PREHISTORIC'){ top='#6B3F1D'; bottom='#E7C28A'; }
+      else if (era==='CYBER CITY'){ top='#050A1A'; bottom='#1A2F5C'; }
+      else { top='#02030A'; bottom='#1A103A'; }
+    }
+    if (state.t < state.mirrorUntil){ top=lerpColor(top,'#5A1030',0.45); bottom=lerpColor(bottom,'#3A0A5A',0.45); }
+
+    // smooth vertical gradient (cheaper than 44 rects)
+    const grad = ctx.createLinearGradient(0,0,0,H);
+    grad.addColorStop(0, top);
+    grad.addColorStop(1, bottom);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0,0,W,H);
+
+    if (state.level===3){
+      const era=eraName();
+      if (era==='PREHISTORIC'){
+        ctx.fillStyle='#FFD18A'; circle(W-100,100,40); ctx.fill();
+        ctx.fillStyle='#8A5A2B'; tri(0,470,70,360,150,470); tri(300,470,380,380,440,470);
+        ctx.fillStyle='#7A4A24'; tri(120,470,230,330,340,470);
+      } else if (era==='CYBER CITY'){
+        ctx.fillStyle='#AEEBFF';
+        for(let i=0;i<50;i++){ ctx.fillRect((i*97)%W, (i*53)%320, 2,2); }
+        ctx.fillStyle='#0C1428'; ctx.fillRect(0,H-GROUND_H-90,W,90);
+        ctx.strokeStyle='#183055';
+        for(let x=0;x<W;x+=35){ line(x,H-GROUND_H-90,x,H-GROUND_H); }
+      } else {
+        ctx.fillStyle='#E8F3FF';
+        for(let i=0;i<80;i++){ ctx.fillRect((i*89)%W,(i*57)%420, (i%3===0?2:1),(i%3===0?2:1)); }
+        ctx.fillStyle='#6E5AA8'; circle(100,120,30); ctx.fill();
+        ctx.strokeStyle='#B9A7FF'; ctx.stroke();
+        ctx.fillStyle='#3E7A8C'; circle(320,190,20); ctx.fill();
+      }
+    } else {
+      if (night){
+        for(let i=0;i<60;i++){ ctx.fillStyle = i%3===0?'#D7E6FF':'#9FB6DD'; ctx.fillRect((i*73)%W, (i*41)%(H-GROUND_H-140)+10, 2,2); }
+        ctx.fillStyle='#2A345A'; circle(W-80,100,40); ctx.fill();
+        ctx.fillStyle='#F4F1C9'; circle(W-78,100,30); ctx.fill();
+      } else {
+        ctx.fillStyle='#FFE38A'; circle(W-90,100,40); ctx.fill();
+        ctx.strokeStyle='#FFEAA8';
+        for(let i=0;i<8;i++){ const a=i*Math.PI/4; line(W-90+Math.cos(a)*52,100+Math.sin(a)*52,W-90+Math.cos(a)*72,100+Math.sin(a)*72); }
+        drawCloud(60,120); drawCloud(240,80); drawCloud(340,150);
+      }
+      ctx.fillStyle = night ? '#7FD9FF' : '#245A86';
+      ctx.font = '12px Consolas, monospace';
+      for(const bit of state.codeBits){ ctx.fillText(bit.text, bit.x, bit.y); }
+      drawCity(night);
+    }
+
+    if (state.t < state.mirrorUntil){
+      ctx.strokeStyle = '#D45CFF'; ctx.lineWidth = 3; ctx.strokeRect(4,4,W-8,H-8);
+      ctx.strokeStyle = '#FF5C8A'; ctx.lineWidth = 1; ctx.strokeRect(8,8,W-16,H-16);
+    }
+  }
+
+  function drawCloud(x,y){
+    ctx.fillStyle='#F5FCFF';
+    ellipse(x+35,y+18,35,18); ellipse(x+60,y+10,35,20); ellipse(x+85,y+15,30,15);
+  }
+  function ellipse(x,y,rx,ry){ ctx.beginPath(); ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2); ctx.fill(); }
+  function circle(x,y,r){ ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); }
+  function line(x1,y1,x2,y2){ ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); }
+  function tri(x1,y1,x2,y2,x3,y3){ ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.lineTo(x3,y3); ctx.closePath(); ctx.fill(); }
+
+  function drawCity(night){
+    ctx.fillStyle = night ? '#111A33' : '#6FA3C7';
+    ctx.beginPath();
+    const pts=[[0,450],[30,450],[30,360],[75,360],[75,410],[120,410],[120,320],[170,320],[170,390],[225,390],[225,300],[280,300],[280,365],[330,365],[330,330],[380,330],[380,410],[440,410],[440,450]];
+    ctx.moveTo(pts[0][0],pts[0][1]); for(const p of pts.slice(1)) ctx.lineTo(p[0],p[1]); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = night ? '#1B2748' : '#4F86AE';
+    ctx.beginPath();
+    const pts2=[[0,500],[0,430],[45,430],[45,370],[95,370],[95,445],[145,445],[145,340],[200,340],[200,430],[255,430],[255,360],[310,360],[310,420],[360,420],[360,330],[410,330],[410,445],[440,445],[440,500]];
+    ctx.moveTo(pts2[0][0],pts2[0][1]); for(const p of pts2.slice(1)) ctx.lineTo(p[0],p[1]); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = night ? '#7DF9FF' : '#EAF8FF';
+    ctx.font='8px Consolas';
+    for(const bx of [20,140,235,350]) for(let wy=355; wy<455; wy+=22){ if((bx+wy)%44===0) ctx.fillText('01', bx+2, wy+8); else { ctx.fillStyle = night?'#355C8A':'#D6ECFA'; ctx.fillRect(bx,wy,8,10); ctx.fillStyle = night ? '#7DF9FF' : '#EAF8FF'; } }
+  }
+
+  function drawGround(){
+    const y=H-GROUND_H;
+    ctx.fillStyle='#101722'; ctx.fillRect(0,y,W,GROUND_H);
+    ctx.fillStyle='#00D4FF'; ctx.fillRect(0,y,W,4);
+    ctx.fillStyle='#123B4A'; ctx.fillRect(0,y+4,W,6);
+    ctx.strokeStyle='#1F2C3A';
+    for(let i=-20;i<W+120;i+=40){ line(i,y+10,i-60,H); }
+    ctx.strokeStyle='#1A2532';
+    for(let gy=y+22; gy<H; gy+=18){ line(0,gy,W,gy); }
+    ctx.fillStyle='#5FAED1'; ctx.font='bold 10px Consolas'; ctx.textAlign='right'; ctx.fillText('</>  FLAPPY.CODE  0101', W-10, H-14); ctx.textAlign='left';
+  }
+
+  function drawPipes(){
+    for(const p of state.pipes){
+      const x1=p.x, x2=p.x+74, gap=p.gap;
+      const gapTop=p.gapY-gap/2, gapBottom=p.gapY+gap/2;
+      const blackout = state.t < state.blackoutUntil;
+      const near = Math.abs((x1+37)-BIRD_X) < 130 && Math.abs(p.gapY-state.birdY) < 180;
+      // classic flappy-style green pipes
+      let body='#74BF2E', edge='#3E7A14', inner='#8FD646', glow='#B5F27A';
+      if (p.kind==='glitch'){ edge = (Math.floor(state.t*12)%2===0)?'#FF5CF1':'#7DF9FF'; body='#2A1838'; inner='#3A1F4A'; glow=edge; }
+      else if (blackout){ body='#0B1220'; inner='#0E1828'; edge = near?'#4BE7FF':'#1A2B3D'; glow=near?'#4BE7FF':'#101A28'; }
+
+      drawPipeSegment(x1,0,x2,gapTop,body,edge,inner,glow,true,p.kind==='glitch',blackout);
+      drawPipeSegment(x1,gapBottom,x2,H-GROUND_H,body,edge,inner,glow,false,p.kind==='glitch',blackout);
+    }
+  }
+  function drawPipeSegment(x1,top,x2,bottom,body,edge,inner,glow,capBottom,isGlitch,blackout){
+    if (bottom<=top) return;
+    const w = (x2-x1);
+    const capH = 26;         // cap height
+    const capOver = 7;       // cap sticks out on each side
+
+    // body (plain rectangle)
+    ctx.fillStyle=body; ctx.strokeStyle=edge; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.rect(x1, top, w, bottom-top); ctx.fill(); ctx.stroke();
+
+    // light stripe on the left of the body
+    if (!isGlitch && !blackout){
+      ctx.fillStyle=inner;
+      ctx.fillRect(x1+7, top, 9, bottom-top);
+      ctx.fillStyle=glow;
+      ctx.fillRect(x1+8, top, 3, bottom-top);
+    }
+
+    // cap at the gap end (wider than the body — classic look)
+    const capY = capBottom ? (bottom - capH) : top;
+    const cx = (x1+x2)/2;
+    ctx.fillStyle=body; ctx.strokeStyle=edge; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.rect(x1-capOver, capY, w+capOver*2, capH); ctx.fill(); ctx.stroke();
+    if (!isGlitch && !blackout){
+      ctx.fillStyle=inner; ctx.fillRect(x1-capOver+6, capY+4, 10, capH-8);
+      ctx.fillStyle=glow;  ctx.fillRect(x1-capOver+7, capY+4, 3, capH-8);
+    }
+
+    if (isGlitch){
+      ctx.strokeStyle=edge; ctx.lineWidth=1;
+      for(let i=0;i<4;i++){ const yy=top+18+i*26; if(yy<bottom-18) line(x1+12,yy,x2-12,yy); }
+      ctx.fillStyle=edge; ctx.font='bold 10px Consolas'; ctx.textAlign='center'; ctx.fillText('GLITCH',cx,(top+bottom)/2); ctx.textAlign='left';
+    }
+  }
+
+  function drawPickups(){
+    for(const pk of state.pickups){
+      if (pk.taken) continue;
+      const colors = {slow:'#59D9FF', fast:'#FF7A7A', shrink:'#7CFF9A', grow:'#FFCC66', shield:'#7DF9FF'};
+      const labels = {slow:'SLOW', fast:'FAST', shrink:'MINI', grow:'MEGA', shield:'SHLD'};
+      const col = colors[pk.type]||'#fff';
+      const r = 14 + Math.sin(state.t*5 + pk.phase)*2;
+      ctx.strokeStyle=col; ctx.lineWidth=2; ctx.fillStyle='#0E1B2D';
+      circle(pk.x,pk.y,r); ctx.fill(); ctx.stroke();
+      ctx.fillStyle=col; ctx.font='bold 8px Consolas'; ctx.textAlign='center'; ctx.fillText(labels[pk.type]||'?', pk.x, pk.y+3); ctx.textAlign='left';
+    }
+  }
+
+  function drawLasersAndDrone(){
+    ctx.fillStyle='#FF6B6B'; ctx.font='bold 18px Consolas'; ctx.textAlign='center'; ctx.fillText('DRONE BOSS', W/2, 116); ctx.textAlign='left';
+    for(const l of state.lasers){
+      const age = state.t - l.born;
+      if (age < 0.45){
+        ctx.strokeStyle = Math.floor(state.t*20)%2===0 ? '#7A2E2E':'#FFB3B3';
+        ctx.lineWidth=2; ctx.setLineDash([8,6]); line(0,l.y,W,l.y); ctx.setLineDash([]);
+        ctx.fillStyle='#FFB3B3'; ctx.font='bold 9px Consolas'; ctx.textAlign='center'; ctx.fillText('WARNING',W/2,l.y-12); ctx.textAlign='left';
+      } else {
+        ctx.fillStyle='#3A0A14'; ctx.fillRect(0,l.y-7,W,14);
+        ctx.strokeStyle='#FF4D6D'; ctx.lineWidth=4; line(0,l.y,W,l.y);
+        ctx.strokeStyle='#FFB3C1'; ctx.lineWidth=1; line(0,l.y-3,W,l.y-3);
+      }
+    }
+    // drone
+    const x=W-95 + Math.sin(state.t*1.4)*18;
+    const y=(H-GROUND_H)/2 + Math.sin(state.t*2.2)*150;
+    ctx.fillStyle='#1C2436'; ctx.strokeStyle='#7DF9FF'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.ellipse(x,y,34,18,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#111827'; ctx.strokeStyle='#FF6B6B'; circle(x,y,10); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#FF4D6D'; circle(x,y,4); ctx.fill();
+    for(const [dx,dy] of [[-38,-18],[38,-18],[-38,18],[38,18]]){
+      ctx.strokeStyle='#8BE9FF'; ctx.lineWidth=2; line(x,y,x+dx,y+dy);
+      ctx.fillStyle='#223A55'; ctx.strokeStyle='#7DF9FF'; ctx.beginPath(); ctx.ellipse(x+dx,y+dy,8,4,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    }
+  }
+
+  function drawObstacles(){
+    const era=eraName();
+    for(const o of state.obstacles){
+      if (o.kind==='meteor'){
+        // fiery rock falling down
+        ctx.save(); ctx.translate(o.x,o.y); ctx.rotate(state.t*2 + o.x*0.01);
+        ctx.fillStyle='#7A4E2A'; ctx.strokeStyle='#FFB067'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.moveTo(-14,-8); ctx.lineTo(4,-14); ctx.lineTo(14,2); ctx.lineTo(6,14); ctx.lineTo(-12,10); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle='#FF7A45'; ctx.beginPath(); ctx.moveTo(6,-4); ctx.lineTo(22,-2); ctx.lineTo(8,6); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      } else if (o.kind==='geyser'){
+        ctx.fillStyle='#5A3A1E'; ctx.strokeStyle='#D9B37A'; ctx.lineWidth=2;
+        ctx.fillRect(o.x,o.y,o.w,o.h); ctx.strokeRect(o.x,o.y,o.w,o.h);
+        // steam plume
+        ctx.fillStyle='rgba(180,230,255,0.35)';
+        for(let i=0;i<3;i++){ ellipse(o.x+o.w/2 + Math.sin(state.t*3+i)*6, o.y-10-i*16, 12-i*2, 8); }
+      } else if (o.kind==='data'){
+        ctx.fillStyle='#15253F'; ctx.strokeStyle='#5EE7FF'; ctx.lineWidth=2;
+        ctx.fillRect(o.x,o.y,o.w,o.h); ctx.strokeRect(o.x,o.y,o.w,o.h);
+        ctx.fillStyle='#7DF9FF'; ctx.font='bold 10px Consolas'; ctx.textAlign='center';
+        ctx.fillText(choiceBit(o), o.x+o.w/2, o.y+o.h/2+4); ctx.textAlign='left';
+        ctx.strokeStyle='#2E7C99'; ctx.lineWidth=1; line(o.x+4,o.y+o.h/2,o.x+o.w-4,o.y+o.h/2);
+      } else { // asteroid
+        ctx.fillStyle='#5A4A78'; ctx.strokeStyle='#C9B7FF'; ctx.lineWidth=2;
+        circle(o.x,o.y,o.r); ctx.fill(); ctx.stroke();
+        ctx.fillStyle='#7A67A3'; circle(o.x-o.r*0.25,o.y-o.r*0.2,o.r*0.35); ctx.fill();
+        ctx.fillStyle='#8E7BB8'; circle(o.x+o.r*0.3,o.y+o.r*0.25,o.r*0.2); ctx.fill();
+      }
+    }
+
+    if (state.finalBoss) drawFinalBoss();
+    ctx.fillStyle='#FFD166'; ctx.font='bold 14px Consolas'; ctx.textAlign='center';
+    const title = state.finalBoss ? 'FINAL: TIME CORE' : ('ERA: '+era);
+    ctx.fillText(title, W/2, 116); ctx.textAlign='left';
+  }
+
+  function choiceBit(o){
+    const labels = ['</>','01','BUG','{}','!=','if'];
+    const seed = Math.floor((Math.abs(o.x||0) + Math.abs(o.baseY||o.y||0)));
+    return labels[seed % labels.length];
+  }
+
+  function drawFinalBoss(){
+    const boss = finalCorePos();
+
+    // enemy projectiles
+    for(const s of state.coreShots){
+      if (s.type==='laser'){
+        ctx.strokeStyle='#FF2D55'; ctx.lineWidth=3; line(s.x, s.y, s.x - s.vx*2, s.y - s.vy*2);
+        ctx.fillStyle='#FF8FA3'; circle(s.x,s.y,4); ctx.fill();
+      } else if (s.type==='ball'){
+        ctx.fillStyle='#8B0000'; circle(s.x,s.y,s.r); ctx.fill();
+        ctx.strokeStyle='#FF4D4D'; ctx.lineWidth=2; ctx.stroke();
+      } else if (s.type==='arrow'){
+        ctx.save(); ctx.translate(s.x,s.y); ctx.rotate(s.ang||0);
+        ctx.fillStyle='#D7ECFF'; ctx.fillRect(-10,-2,20,4);
+        ctx.fillStyle='#FF4D4D'; ctx.beginPath(); ctx.moveTo(10,0); ctx.lineTo(2,-5); ctx.lineTo(2,5); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      } else { // web
+        ctx.strokeStyle='#E6F3FF'; ctx.lineWidth=1.5;
+        circle(s.x,s.y,s.r); ctx.stroke();
+        line(s.x-s.r,s.y,s.x+s.r,s.y); line(s.x,s.y-s.r,s.x,s.y+s.r);
+        line(s.x-s.r*0.7,s.y-s.r*0.7,s.x+s.r*0.7,s.y+s.r*0.7);
+        line(s.x-s.r*0.7,s.y+s.r*0.7,s.x+s.r*0.7,s.y-s.r*0.7);
+      }
+    }
+
+    // player bullets
+    for(const s of state.playerShots){
+      ctx.fillStyle='#FFD93B'; circle(s.x,s.y,s.r); ctx.fill();
+      ctx.strokeStyle='#FFF3A0'; ctx.lineWidth=1.5; ctx.stroke();
+    }
+
+    // spider boss
+    ctx.save(); ctx.translate(boss.x,boss.y);
+    // legs
+    ctx.strokeStyle='#1a1a1a'; ctx.lineWidth=3;
+    for (let side of [-1,1]){
+      for (let i=0;i<4;i++){
+        const yy = -18 + i*12;
+        const knee = 26 + i*3;
+        ctx.beginPath();
+        ctx.moveTo(side*16, yy);
+        ctx.lineTo(side*knee, yy-10);
+        ctx.lineTo(side*(knee+10), yy+10);
+        ctx.stroke();
+      }
+    }
+    // body
+    ctx.fillStyle='#111'; ctx.strokeStyle='#2a2a2a'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.ellipse(0,0,28,22,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    // head
+    ctx.fillStyle='#151515'; ctx.beginPath(); ctx.ellipse(-18,0,16,14,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    // red eyes
+    const eyeGlow = 0.6 + Math.sin(state.t*6)*0.4;
+    for (const [ex,ey,er] of [[-26,-6,4],[-18,-8,3.5],[-26,4,3],[-18,7,3.2],[-12,-4,2.5],[-12,4,2.5]]){
+      ctx.fillStyle=`rgba(255,${Math.floor(40+eyeGlow*40)},40,1)`;
+      circle(ex,ey,er); ctx.fill();
+      ctx.fillStyle='#ff0000'; circle(ex,ey,er*0.45); ctx.fill();
+    }
+    // fangs
+    ctx.strokeStyle='#cfcfcf'; ctx.lineWidth=2;
+    line(-30,10,-34,18); line(-22,12,-24,20);
+    ctx.restore();
+
+    // HP bar
+    const barW = 220, barX = W/2-barW/2, barY = 132;
+    ctx.fillStyle='#2a0a0a'; ctx.fillRect(barX,barY,barW,12);
+    ctx.fillStyle='#ff2d55'; ctx.fillRect(barX,barY,barW*(Math.max(0,state.bossHP)/state.bossMaxHP),12);
+    ctx.strokeStyle='#FF8FA3'; ctx.lineWidth=1.5; ctx.strokeRect(barX,barY,barW,12);
+    ctx.fillStyle='#F4FAFF'; ctx.font='bold 10px Consolas'; ctx.textAlign='center';
+    ctx.fillText(`SPIDER HP ${Math.max(0,state.bossHP)}/${state.bossMaxHP}  (اضغط/انقر لإطلاق النار)`, W/2, 128);
+    ctx.textAlign='left';
+  }
+
+  function drawBird(){
+    const x=BIRD_X, y=state.birdY, r=state.birdR;
+    if (state.t < state.shieldUntil){ ctx.strokeStyle='#7DF9FF'; ctx.lineWidth=3; circle(x,y,r+12); ctx.stroke(); ctx.strokeStyle='#00D4FF'; ctx.lineWidth=2; circle(x,y,r+8); ctx.stroke(); }
+
+    // classic 2D flappy-style yellow bird
+    const tilt = clamp(state.birdV * 0.02, -0.35, 0.45);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(tilt);
+    ctx.lineWidth = 2;
+
+    // tail feathers
+    ctx.fillStyle='#F2A900'; ctx.strokeStyle='#2E2A1A';
+    ctx.beginPath();
+    ctx.moveTo(-r-2, -2); ctx.lineTo(-r-13, -7); ctx.lineTo(-r-11, 0);
+    ctx.lineTo(-r-13, 7); ctx.lineTo(-r-2, 4);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    // body
+    ctx.fillStyle='#FFE14D'; ctx.strokeStyle='#2E2A1A';
+    ctx.beginPath(); ctx.ellipse(0, 0, r+4, r-1, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+    // belly (lighter)
+    ctx.fillStyle='#FFF7C2';
+    ctx.beginPath(); ctx.ellipse(2, 5, r-4, r-7, 0, 0, Math.PI*2); ctx.fill();
+
+    // wing (flaps)
+    const flap = Math.sin(state.t*12) * 4;
+    ctx.fillStyle='#F8C93B'; ctx.strokeStyle='#2E2A1A'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.ellipse(-3, 3 + flap*0.3, 8, 5, -0.25, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+    // eye (white + black pupil)
+    ctx.fillStyle='#fff'; ctx.strokeStyle='#2E2A1A'; ctx.lineWidth=1.5;
+    circle(7, -5, 4.5); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#111';
+    circle(8.5, -5, 2); ctx.fill();
+    ctx.fillStyle='#fff'; circle(9.3, -5.8, 0.8); ctx.fill();
+
+    // beak (orange, two-tone)
+    ctx.fillStyle='#FF9F1C'; ctx.strokeStyle='#2E2A1A'; ctx.lineWidth=1.5;
+    ctx.beginPath();
+    ctx.moveTo(r+1, -3); ctx.lineTo(r+13, 0); ctx.lineTo(r+1, 2);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#F07800';
+    ctx.beginPath();
+    ctx.moveTo(r+1, 1); ctx.lineTo(r+11, 2); ctx.lineTo(r+1, 5);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawHUD(){
+    ctx.textAlign='center';
+    ctx.fillStyle='#00D4FF'; ctx.font='bold 38px Consolas'; ctx.fillText(String(state.score), W/2+2, 57);
+    ctx.fillStyle='#F4FAFF'; ctx.fillText(String(state.score), W/2, 55);
+    const levelLabel = state.level===1?'LEVEL 1: PIPES':(state.level===2?'LEVEL 2: DRONE':(state.endless?'ENDLESS MODE':'LEVEL 3: TIME ERAS'));
+    ctx.fillStyle='#9BD7FF'; ctx.font='bold 11px Consolas'; ctx.fillText(`BEST ${highScore}   |   ${levelLabel}`, W/2, 94);
+
+    ctx.textAlign='left'; ctx.fillStyle='#D7ECFF'; ctx.font='10px Consolas';
+    ctx.fillText(`Difficulty: ${diffName} (${diff().label})   Shield: S / زر الدرع`, 10, 20);
+
+    const effects=[];
+    if (state.t<state.mirrorUntil) effects.push(`MIRROR ${Math.ceil(state.mirrorUntil-state.t)}s`);
+    if (state.t<state.shieldUntil) effects.push('SHIELD');
+    if (state.t<state.blackoutUntil) effects.push('RADAR');
+    if (state.t<state.slowUntil) effects.push('SLOW');
+    if (state.t<state.fastUntil) effects.push('FAST');
+    if (state.t<state.shrinkUntil) effects.push('MINI');
+    if (state.t<state.growUntil) effects.push('MEGA');
+    if (effects.length){ ctx.textAlign='right'; ctx.fillStyle='#FFD166'; ctx.fillText(effects.join(' | '), W-10, 20); ctx.textAlign='left'; }
+
+    // flash moved down to avoid overlap with level/boss titles at 116
+    if (state.t < state.flashUntil && state.flash){ ctx.textAlign='center'; ctx.fillStyle='#7DF9FF'; ctx.font='bold 16px Consolas'; ctx.fillText(state.flash, W/2, 152); ctx.textAlign='left'; }
+
+    // update mobile buttons labels
+    const btnShield = document.getElementById('btnShield');
+    const btnPause = document.getElementById('btnPause');
+    const btnDiff = document.getElementById('btnDiff');
+    if (btnDiff) btnDiff.textContent = '🔁 ' + diff().label;
+    if (btnPause) btnPause.textContent = state.paused ? '▶️ متابعة' : '⏸️ إيقاف';
+    if (btnShield) {
+      if (state.t < state.shieldUntil) btnShield.textContent = `🛡️ ${Math.ceil(state.shieldUntil-state.t)}s`;
+      else if (state.t < state.shieldCdUntil) btnShield.textContent = `🛡️ ${Math.ceil(state.shieldCdUntil-state.t)}s`;
+      else btnShield.textContent = '🛡️ درع';
+    }
+
+    if (state.won) {
+      ctx.fillStyle='rgba(5,8,20,0.60)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign='center';
+      ctx.fillStyle='#7CFF9A'; ctx.font='bold 34px Consolas'; ctx.fillText('SYSTEM CLEARED!', W/2, 240);
+      ctx.fillStyle='#F4FAFF'; ctx.font='bold 22px Consolas'; ctx.fillText(`SCORE ${state.score}`, W/2, 285);
+      ctx.fillStyle='#FFD166'; ctx.font='bold 16px Consolas'; ctx.fillText(`BEST ${highScore}`, W/2, 315);
+      // buttons
+      drawActionButton(WIN_BTN_REPLAY, '🔁 إعادة اللعب');
+      drawActionButton(WIN_BTN_ENDLESS, '♾️ وضع لا نهائي');
+      ctx.fillStyle='#D7ECFF'; ctx.font='13px Tahoma, Arial'; ctx.fillText('أو اضغط R / Space للإعادة — E للّانهائي', W/2, 475);
+      ctx.textAlign='left';
+      return;
+    }
+
+    // countdown overlay
+    if (state.started && !state.gameOver && state.t < state.countdownUntil) {
+      const left = state.countdownUntil - state.t;
+      const num = left > 1 ? '2' : '1';
+      ctx.fillStyle='rgba(5,8,20,0.35)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign='center';
+      ctx.fillStyle='#7DF9FF'; ctx.font='bold 96px Consolas'; ctx.fillText(num, W/2, H/2 + 20);
+      ctx.fillStyle='#D7ECFF'; ctx.font='bold 18px Tahoma, Arial'; ctx.fillText('استعد...', W/2, H/2 + 70);
+      ctx.textAlign='left';
+    }
+
+    if (!state.started) drawBox('FLAPPY.CODE', 'Space / Click / لمس = بدء\nاسحب بإصبعك لتحريك العصفور (سلس)\nS = درع | P = إيقاف | D = صعوبة\nLevel 1 (0-39): أنابيب دائرية\nLevel 2 (40-89): ليزر من كل مكان\nLevel 3 (90-149): عصور زمنية\n150: وحش العنكبوت (اضغط لإطلاق النار)');
+    else if (state.paused) drawBox('PAUSED', 'اضغط P أو Space للمتابعة');
+    else if (state.gameOver) {
+      ctx.fillStyle='rgba(5,8,20,0.55)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign='center';
+      ctx.fillStyle='#FF6B6B'; ctx.font='bold 36px Consolas'; ctx.fillText('GAME OVER', W/2, 250);
+      ctx.fillStyle='#F4FAFF'; ctx.font='bold 24px Consolas'; ctx.fillText(`SCORE ${state.score}`, W/2, 300);
+      ctx.fillStyle='#FFD166'; ctx.font='bold 18px Consolas'; ctx.fillText(`BEST ${highScore}`, W/2, 335);
+      ctx.fillStyle='#D7ECFF'; ctx.font='14px Consolas'; ctx.fillText('اضغط Space / Click لإعادة اللعب', W/2, 380);
+      ctx.textAlign='left';
+    }
+  }
+
+  function drawActionButton(b, label){
+    ctx.fillStyle='#13243A'; ctx.strokeStyle='#2BD9FF'; ctx.lineWidth=2;
+    ctx.beginPath();
+    const r=10;
+    ctx.roundRect ? ctx.roundRect(b.x,b.y,b.w,b.h,r) : ctx.rect(b.x,b.y,b.w,b.h);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#F4FAFF'; ctx.font='bold 16px Tahoma, Arial'; ctx.textAlign='center';
+    ctx.fillText(label, b.x+b.w/2, b.y+b.h/2+6);
+  }
+
+  function drawBox(title, body){
+    const x1=28,y1=165,x2=W-28,y2=460;
+    ctx.fillStyle='#0F1A2E'; ctx.strokeStyle='#00D4FF'; ctx.lineWidth=2;
+    ctx.fillRect(x1,y1,x2-x1,y2-y1); ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+    ctx.strokeStyle='#00D4FF'; ctx.lineWidth=1; line(x1+12,y1+12,x2-12,y1+12); line(x1+12,y2-12,x2-12,y2-12);
+    ctx.textAlign='center'; ctx.fillStyle='#F4FAFF'; ctx.font='bold 30px Consolas'; ctx.fillText(title,W/2,y1+48);
+    ctx.fillStyle='#D7ECFF'; ctx.font='13px Tahoma, Arial';
+    const lines = body.split('\n');
+    lines.forEach((ln,i)=> ctx.fillText(ln, W/2, y1+110 + i*28));
+    ctx.textAlign='left';
+  }
+
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    drawBackground();
+    if (state.level===1){ drawPipes(); drawPickups(); }
+    else if (state.level===2){ drawLasersAndDrone(); }
+    else { drawObstacles(); drawPickups(); }
+    drawGround();
+    drawBird();
+    drawHUD();
+  }
+
+  function loop(ts){
+    if (!state.lastTs) state.lastTs = ts;
+    const dt = Math.min(0.033, (ts - state.lastTs)/1000);
+    state.lastTs = ts;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  reset(false);
+  requestAnimationFrame(loop);
+
+  // Register service worker (for PWA / APK packaging)
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
